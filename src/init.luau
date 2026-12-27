@@ -158,21 +158,30 @@ export type ClientOptions = {
 }
 
 -- One waiting thread, resumed once with (ok, value).
-type Waiter = { thread: thread, done: boolean }
+type Waiter = { thread: thread, done: boolean, waiting: boolean, ok: boolean?, value: any }
 
 local function newWaiter(): Waiter
-	return { thread = coroutine.running(), done = false }
+	return { thread = coroutine.running(), done = false, waiting = false }
 end
 
 local function settle(waiter: Waiter?, ok: boolean, value: any)
 	if waiter and not waiter.done then
 		waiter.done = true
-		task.spawn(waiter.thread, ok, value)
+		if waiter.waiting then
+			task.spawn(waiter.thread, ok, value)
+		else
+			-- Settled before await: an offline turn can finish while turn() is still starting it.
+			waiter.ok, waiter.value = ok, value
+		end
 	end
 end
 
 -- Yield until settle() is called, or until timeout seconds pass.
 local function await(waiter: Waiter, timeout: number?, timeoutMessage: string?): (boolean, any)
+	if waiter.done then
+		return waiter.ok, waiter.value
+	end
+	waiter.waiting = true
 	if timeout then
 		task.delay(timeout, function()
 			settle(waiter, false, timeoutMessage or "timed out")
@@ -502,12 +511,16 @@ function Agent._handleMcp(self: Agent, message: any)
 	end
 end
 
+local function trim(value: any): string
+	return (tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
 function Agent._applySubgoal(self: Agent, action: string?, args: { [string]: any }?)
 	if not args then
 		return
 	end
 	if action == "add_subgoal" and args.id then
-		table.insert(self._subgoals, { id = tostring(args.id), objective = tostring(args.objective or ""), progress = {} })
+		table.insert(self._subgoals, { id = tostring(args.id), objective = trim(args.objective), progress = {} })
 		return
 	end
 	for i, subgoal in self._subgoals do
@@ -515,7 +528,7 @@ function Agent._applySubgoal(self: Agent, action: string?, args: { [string]: any
 			if action == "complete_subgoal" then
 				table.remove(self._subgoals, i)
 			elseif action == "update_subgoal" then
-				table.insert(subgoal.progress, tostring(args.progress or ""))
+				table.insert(subgoal.progress, trim(args.progress))
 				if #subgoal.progress > MAX_SUBGOAL_NOTES then
 					table.remove(subgoal.progress, 1)
 				end

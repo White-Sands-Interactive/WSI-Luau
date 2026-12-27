@@ -7,6 +7,12 @@ local process = require("@lune/process")
 local task = require("@lune/task")
 local Roblox = require("./roblox")
 
+-- Lune exits with success when every thread is stuck, so a stall has to fail here.
+task.delay(60, function()
+	print("Client.spec: stalled")
+	process.exit(1)
+end)
+
 local ADA = "3f6c2d1e-8b7a-4c5d-9e0f-1a2b3c4d5e6f"
 local failed = 0
 

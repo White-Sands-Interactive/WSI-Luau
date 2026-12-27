@@ -7,7 +7,7 @@ It speaks protocol version 1, the same contract as the Node, Python, .NET and C+
 ## Setup
 
 1. Turn on **File → Experience Settings → Security → Allow HTTP Requests**.
-2. Put the module in `ServerScriptService` as a ModuleScript named `WSI`, with `Json` as its child. You can copy `src/` in by hand, sync it with Rojo (`default.project.json`), or install it with Wally (`wally.toml`).
+2. Put the module in `ServerScriptService` as a ModuleScript named `WSI`, with the other files in `src/` as its children. You can copy `src/` in by hand, sync it with Rojo (`default.project.json`), or install it with Wally (`wally.toml`).
 3. Create a platform key in the White Sands web app. Store it where only the server can read it, such as a `StringValue` at `ServerStorage.WSIPlatformKey`.
 
 WSI runs on the server only. Requiring it from a LocalScript raises an error.
@@ -23,6 +23,7 @@ local client = WSI.new({ platformKey = game.ServerStorage.WSIPlatformKey.Value }
 
 local agent, err = client:start({
 	name = "Guide",
+	playerId = "3f6c2d1e-8b7a-4c5d-9e0f-1a2b3c4d5e6f", -- the character ID from the web app
 	goal = "Greet players and answer their questions.",
 	see = function()
 		return { players = nearbyPlayers(), heard = recentChat() }
@@ -60,7 +61,7 @@ local result = agent:turn()
 
 `see` returns the NPC's view as a table. It must be JSON-safe. A `Vector3` becomes `{x, y, z}`, a `CFrame` becomes its position, and an `EnumItem` or `Instance` becomes its name. Keep the view small: it's sent to the model on every turn, so its size sets your token cost.
 
-The SDK adds a `done` list with the NPC's last 20 actions (`doneLimit` changes this, and `0` turns it off).
+The SDK adds a `done` list with the NPC's last 20 actions (`doneLimit` changes this, and `0` turns it off). Older ones fold into one first entry that counts them, `{ summary = { move = 12 }, lastError = "..." }`. The list lives in the server's memory and ends with the session.
 
 ### Actions
 
@@ -68,7 +69,7 @@ The SDK adds a `done` list with the NPC's last 20 actions (`doneLimit` changes t
 | --- | --- |
 | `name` | Tool name. `see` and `wait` are reserved. |
 | `description` | Tells the model when to use it. |
-| `params` | List of `{ name, type, description?, optional?, enum? }`. `type` is `string`, `number`, `integer` or `boolean`. |
+| `params` | List of `{ name, type, description?, optional?, enum?, items? }`. `type` is `string`, `number`, `integer`, `boolean`, `array`, `object` or `any`. `items` is the type of each item in an `array`. |
 | `run` | Gets the arguments in `params` order, then the whole args table. Return a JSON-safe value, or nothing for `{ ok = true }`. |
 
 To reject an action, call `error("reason", 0)`. The platform shows the reason to the model, and the model gets one retry. Arguments are checked against `params` before `run` is called.
@@ -81,12 +82,23 @@ The game decides when the NPC acts. The platform decides what it does.
 
 | Call | |
 | --- | --- |
-| `agent:turn(timeout?)` | Grants one turn and yields until it's played. Returns a result with `ok`, `action`, `args`, `result`, `error`, `attempts` and `usage`. It doesn't throw. A failed turn has `ok = false`. The timeout defaults to 60 seconds. |
+| `agent:turn(timeout?)` | Grants one turn and yields until it's played. Returns a result with `ok`, `action`, `args`, `result`, `error`, `attempts` and `usage`. It doesn't throw. A failed turn has `ok = false` and a `code`. The timeout defaults to 60 seconds. |
 | `agent:requestTurn(callback?)` | Same, but returns at once. Returns `false` if a turn is already running. |
 | `agent:isBusy()` | `true` while a turn is running. |
-| `agent:subgoals()` | Subgoals the model added this session. |
-| `agent:on(fn)` | Events: `action`, `retry`, `subgoal`, `turnFailed` and `sessionLost`. Returns an unsubscribe function. |
+| `agent:cancelTurn(reason?)` | Stops waiting for the running turn. Its result has the code `CANCELLED`. Returns `false` when no turn is running. |
+| `agent:subgoals()` | A copy of the subgoals the model is working on, each with `id`, `objective` and `progress`. |
+| `agent:on(fn)` | Events: `action`, `retry`, `subgoal`, `turnFailed`, `memory`, `relationship` and `sessionEnded`. Returns an unsubscribe function. |
 | `agent:stop()` | Ends the session and yields until the platform confirms it. Returns `true`, or `false` and an error. |
+
+Errors are return values here, where the other SDKs raise them. `code` says which one it is:
+
+| `code` | |
+| --- | --- |
+| `TURN_FAILED` | The action and its retry both failed. `attemptDetails` lists both calls. |
+| `TURN_TIMEOUT` | The platform didn't finish in time. |
+| `SESSION_ENDED` | The platform ended this session, or refused to resume it. Start a new one to keep playing. |
+| `CONNECTION_LOST` | The SDK stopped trying to reconnect. Every session has ended. |
+| `CANCELLED`, `STOPPED`, `BUSY` | The game cancelled the turn, stopped the session, or asked for a second turn at once. |
 
 ### Several characters on one key
 
@@ -98,7 +110,8 @@ local bruno = client:start({ name = "Bruno", playerId = "3f6c2d1e-8b7a-4c5d-9e0f
 local zora = client:start({ name = "Madame Zora", playerId = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", goal = "...", see = seeZora, actions = zoraActions })
 ```
 
-- The character must be on the same account as the key, and in the same game when the key's own character belongs to one.
+- The character must be in the same game as the key.
+- `playerId` is required. A missing one, or one that isn't a character ID, is refused before connecting.
 - The ID never changes, so renaming a character in the web app doesn't break the game.
 - If the ID doesn't match, `start` returns `nil` and an error that lists the characters this key can use, with their IDs.
 
@@ -112,7 +125,7 @@ agent:observe('Alex said to you: "Morning!"', "Alex") -- kept in memory, does no
 agent:relationships() -- { alex = { about = "Alex", affinity = 12, label = "acquaintance", note = "brought me coffee" } }
 ```
 
-With `memory = true` the platform keeps what the character saw, did, and chose to remember, and how it feels about each person, between sessions and servers. `agent:on` also reports `memory` and `relationship` events. With `maxActions` above 1, a turn can play several actions (say, then walk); `result.steps` lists them.
+With `memory = true` the platform keeps what the character saw, did, and chose to remember, and how it feels about each person, between sessions and servers. `agent:on` also reports `memory` and `relationship` events. `maxActions` is 1 to 4, and anything else is an error. Above 1, a turn can play several actions (say, then walk); `result.steps` lists them.
 
 ### WSI.World
 
@@ -150,23 +163,71 @@ Characters can `join` a player's shared activity, `invite` a player to one (they
 
 A failed turn is retried after `retrySeconds` (3), then three times slower each time it fails again, up to `idleSeconds`. With `pauseWhenEmpty` (default on) a world with no players takes no turns, so an empty server costs nothing. `RobloxBody` jumps when stuck on a prop, and when a walk ends far from its goal it moves the character there (`teleportWhenStuck`, default on).
 
-Who each character is comes from its story in the web app. `src/World.luau` documents the options, and `tests/World.spec.luau` and `tests/Together.spec.luau` run it under Lune.
+A failed turn is tried again after `retrySeconds`, then more slowly. A character whose session ended gets a new one before its next turn, and a `restarted` event is emitted. When the connection is lost for good, World stops giving turns.
+
+No character takes a turn while no player is in the world, unless you set `pauseWhenEmpty = false`. `world:pause()` also closes every character's session, and `world:resume()` opens new ones.
+
+Who each character is comes from its story in the web app. `src/World.luau` documents the options.
 
 ### Client
 
 | Option | Default | |
 | --- | --- | --- |
-| `platformKey` | required | `pk_...` from the web app. |
-| `platformUrl` | `wss://api.whitesandsint.com` | Point this at a self-hosted platform. |
+| `platformKey` | required | `pk_...` from the web app. Not needed with `inline`. |
+| `platformUrl` | `wss://api.whitesandsint.com` | Set this only to use another platform. |
+| `inline` | | Plays turns offline. See [Testing](#testing-without-a-platform). |
 | `instructions` | SDK default | Replaces the base agent instructions. Per-NPC `instructions` are appended to it. |
 | `doneLimit` | `20` | Actions kept in each view's `done` list. |
 | `turnTimeout` | `60` | Seconds. |
 | `onEvent` | | Receives every agent's events, plus `disconnected`, `reconnected` and `connectionLost`. |
 | `debug` | `false` | Prints connection and turn details. |
 
-One client holds one connection for any number of NPCs. A dropped connection reconnects with backoff and resumes sessions within 30 seconds, then emits `reconnected`. A session the platform can't resume emits `sessionLost` and is ended, so its `turn()` fails at once. The client closes itself on server shutdown.
+One client holds one connection for any number of NPCs. A dropped connection reconnects with backoff and resumes sessions within 30 seconds, then emits `reconnected`. A session the platform ends, or can't resume, emits `sessionEnded`, and its `turn()` fails at once. After 8 failed attempts, or a login the platform refuses, the client gives up: every session ends and it emits `connectionLost`. The client closes itself on server shutdown.
+
+`client:on(fn)` hears the same events as `onEvent` and returns an unsubscribe function. `client:interrupt()` closes the connection at once and for good: a `start` that is waiting returns an error, a turn that is waiting keeps waiting, and `client:close()` still ends the sessions.
 
 `client:connect()` logs in without starting a session. `start()` calls it for you. It returns `ok, error, code`, with the same codes as `start`.
+
+### Testing without a platform
+
+`WSI.Testing.platform` plays turns from a script, with the same retry, subgoal and `maxActions` rules as the platform. No key, no socket and no `playerId`.
+
+```lua
+local call = WSI.Testing.call
+local client = WSI.new({ inline = WSI.Testing.platform({
+	call("walk_to", { place = "shop" }),
+	{ call("say", { text = "Hi" }), call("walk_to", { place = "spawn" }) }, -- one turn, with maxActions = 2
+}) })
+```
+
+Pass a function instead of a list to choose calls in code. It gets `{ instructions, tools, messages }` and returns one call or a list. An error in it fails that turn only.
+
+## Differences from the other SDKs
+
+- Action history isn't saved to disk, because a Roblox server has no file system. `memory = true` keeps it on the platform.
+- There is no `WSI_PLATFORM_KEY`. Roblox has no environment variables, so the game passes the key.
+- Actions are listed in the definition, not read from a class's methods.
+- `turn()` returns errors with a `code` and doesn't raise them.
+
+## Tests
+
+With [Lune](https://github.com/lune-org/lune) installed, from this folder:
+
+```bash
+lune run tests/Client.spec.luau
+```
+
+```bash
+lune run tests/World.spec.luau
+```
+
+```bash
+lune run tests/Together.spec.luau
+```
+
+```bash
+lune run tests/Sessions.spec.luau
+```
 
 ## Contract test
 

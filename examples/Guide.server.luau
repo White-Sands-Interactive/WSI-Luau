@@ -5,7 +5,8 @@
 -- It never plays on a timer, so an empty server spends no tokens.
 --
 -- Setup: put the WSI module in ServerScriptService, and put the platform key
--- in a StringValue at ServerStorage.WSIPlatformKey.
+-- in a StringValue at ServerStorage.WSIPlatformKey. Put the character ID from the
+-- web app in a StringValue at ServerStorage.WSICharacterId.
 
 local Players = game:GetService("Players")
 local PathfindingService = game:GetService("PathfindingService")
@@ -47,6 +48,9 @@ if platformKey == "" then
 	warn("[Guide] No platform key. Put your pk_... key in ServerStorage.WSIPlatformKey (a StringValue).")
 	return
 end
+
+local idValue = ServerStorage:FindFirstChild("WSICharacterId")
+local characterId = idValue and idValue:IsA("StringValue") and idValue.Value or ""
 
 ----------------------------------------------------------------------------
 -- The NPC model
@@ -558,6 +562,7 @@ end)
 local client = WSI.new({ platformKey = platformKey, debug = DEBUG })
 local started, err = client:start({
 	name = NPC_NAME,
+	playerId = characterId,
 	goal = GOAL,
 	see = see,
 	actions = actions,

@@ -7,6 +7,12 @@ local process = require("@lune/process")
 local task = require("@lune/task")
 local Roblox = require("./roblox")
 
+-- Lune exits with success when every thread is stuck, so a stall has to fail here.
+task.delay(60, function()
+	print("Client.spec: stalled")
+	process.exit(1)
+end)
+
 local ADA = "3f6c2d1e-8b7a-4c5d-9e0f-1a2b3c4d5e6f"
 local failed = 0
 
@@ -277,6 +283,31 @@ test("on returns an unsubscribe function", function()
 	off()
 	platform:send(event)
 	equal(heard, 1, "after unsubscribing")
+	client:close()
+end)
+
+test("memory and relationship events say who they are about", function()
+	local client, platform = online()
+	local agent = assert(client:start((counter({ memory = true }))))
+	local heard = {}
+	agent:on(function(event)
+		heard[event.type] = event
+	end)
+	local function send(kind: string, action: string, args: { [string]: any })
+		platform:send({ type = "session_event", sessionId = agent.sessionId, event = kind, action = action, args = args })
+	end
+	send("memory", "remember", { about = "Alex", note = "Says hello" })
+	equal(heard.memory.about, "Alex", "memory about")
+	equal(heard.memory.note, "Says hello", "memory note")
+	equal(heard.memory.args.about, "Alex", "memory args")
+	send("relationship", "feel", { about = "Alex", affinity = 10, label = "acquaintance", change = 10, because = "Kind" })
+	local felt = heard.relationship
+	equal(
+		{ felt.about, felt.affinity, felt.label, felt.change, felt.because },
+		{ "Alex", 10, "acquaintance", 10, "Kind" },
+		"relationship"
+	)
+	equal(agent:relationships().alex.affinity, 10, "relationships")
 	client:close()
 end)
 

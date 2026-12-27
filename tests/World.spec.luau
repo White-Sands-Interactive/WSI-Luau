@@ -1,8 +1,15 @@
 --!nonstrict
 -- Checks WSI.World with a fake client and fake bodies, under Lune:
 --   lune run tests/World.spec.luau
+local process = require("@lune/process")
 local task = require("@lune/task")
 local World = require("../src/World")
+
+-- Lune exits with success when every thread is stuck, so a stall has to fail here.
+task.delay(60, function()
+	print("World.spec: stalled")
+	process.exit(1)
+end)
 
 local function vec(x, z)
 	local v = { X = x, Z = z }
@@ -160,3 +167,4 @@ task.wait(2.5)
 check(mia:place() == "beach", "go_to walked to the beach")
 world:stop()
 print("World.spec: ok")
+process.exit(0)

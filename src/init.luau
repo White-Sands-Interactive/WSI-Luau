@@ -19,7 +19,7 @@ local Testing = require(script.Testing)
 local WSI = {}
 WSI.Json = Json
 WSI.Testing = Testing
-WSI.SDK_VERSION = "0.6.0"
+WSI.SDK_VERSION = "0.6.1"
 WSI.PROTOCOL_VERSION = 1
 WSI.DEFAULT_URL = "wss://api.whitesandsint.com"
 
@@ -33,6 +33,11 @@ local DEFAULT_TURN_TIMEOUT = 60
 local DEFAULT_DONE_LIMIT = 20
 local MAX_ACTIONS = 4
 local MAX_SUBGOAL_NOTES = 5
+-- The args these events also carry directly, as in the other SDKs.
+local EVENT_FIELDS: { [string]: { string } } = {
+	memory = { "about", "note" },
+	relationship = { "about", "affinity", "label", "change", "because" },
+}
 
 local SEE_DESCRIPTION = "Read the current game view for this player. Prefer wait, which returns this after the game grants a turn."
 local WAIT_DESCRIPTION = "Block until the game calls turn() for this session, then return the current see() view."
@@ -153,21 +158,30 @@ export type ClientOptions = {
 }
 
 -- One waiting thread, resumed once with (ok, value).
-type Waiter = { thread: thread, done: boolean }
+type Waiter = { thread: thread, done: boolean, waiting: boolean, ok: boolean?, value: any }
 
 local function newWaiter(): Waiter
-	return { thread = coroutine.running(), done = false }
+	return { thread = coroutine.running(), done = false, waiting = false }
 end
 
 local function settle(waiter: Waiter?, ok: boolean, value: any)
 	if waiter and not waiter.done then
 		waiter.done = true
-		task.spawn(waiter.thread, ok, value)
+		if waiter.waiting then
+			task.spawn(waiter.thread, ok, value)
+		else
+			-- Settled before await: an offline turn can finish while turn() is still starting it.
+			waiter.ok, waiter.value = ok, value
+		end
 	end
 end
 
 -- Yield until settle() is called, or until timeout seconds pass.
 local function await(waiter: Waiter, timeout: number?, timeoutMessage: string?): (boolean, any)
+	if waiter.done then
+		return waiter.ok, waiter.value
+	end
+	waiter.waiting = true
 	if timeout then
 		task.delay(timeout, function()
 			settle(waiter, false, timeoutMessage or "timed out")
@@ -497,12 +511,16 @@ function Agent._handleMcp(self: Agent, message: any)
 	end
 end
 
+local function trim(value: any): string
+	return (tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
 function Agent._applySubgoal(self: Agent, action: string?, args: { [string]: any }?)
 	if not args then
 		return
 	end
 	if action == "add_subgoal" and args.id then
-		table.insert(self._subgoals, { id = tostring(args.id), objective = tostring(args.objective or ""), progress = {} })
+		table.insert(self._subgoals, { id = tostring(args.id), objective = trim(args.objective), progress = {} })
 		return
 	end
 	for i, subgoal in self._subgoals do
@@ -510,7 +528,7 @@ function Agent._applySubgoal(self: Agent, action: string?, args: { [string]: any
 			if action == "complete_subgoal" then
 				table.remove(self._subgoals, i)
 			elseif action == "update_subgoal" then
-				table.insert(subgoal.progress, tostring(args.progress or ""))
+				table.insert(subgoal.progress, trim(args.progress))
 				if #subgoal.progress > MAX_SUBGOAL_NOTES then
 					table.remove(subgoal.progress, 1)
 				end
@@ -1125,13 +1143,20 @@ function Client._handle(self: Client, envelope: { [string]: any })
 					note = envelope.args.because,
 				})
 			end
-			agent:_emit({
+			local event: { [string]: any } = {
 				type = envelope.event,
 				sessionId = envelope.sessionId,
 				action = envelope.action,
 				args = envelope.args,
 				error = envelope.error,
-			})
+			}
+			local fields = EVENT_FIELDS[envelope.event]
+			if fields and type(envelope.args) == "table" then
+				for _, field in fields do
+					event[field] = envelope.args[field]
+				end
+			end
+			agent:_emit(event)
 		end
 	elseif kind == "pong" then
 		if self._pendingPong == envelope.id then

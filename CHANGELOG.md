@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1
+
+- `memory` events have `about` and `note`, and `relationship` events have `about`, `affinity`, `label`, `change` and `because`, as in the other SDKs. They were only inside `args`, which is still there.
+- `agent:turn()` with an offline platform returns. In 0.6.0 it hung forever when the model answered without yielding, as a script does.
+- `agent:subgoals()` trims spaces around each objective and progress note, as in the other SDKs.
+
 ## 0.6.0
 
 - **`playerId` is required** and checked before connecting. The platform already refused a session without one. `start` returns `nil` and the reason, as before.

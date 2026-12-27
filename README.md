@@ -125,7 +125,7 @@ agent:observe('Alex said to you: "Morning!"', "Alex") -- kept in memory, does no
 agent:relationships() -- { alex = { about = "Alex", affinity = 12, label = "acquaintance", note = "brought me coffee" } }
 ```
 
-With `memory = true` the platform keeps what the character saw, did, and chose to remember, and how it feels about each person, between sessions and servers. `agent:on` also reports `memory` and `relationship` events. `maxActions` is 1 to 4, and anything else is an error. Above 1, a turn can play several actions (say, then walk); `result.steps` lists them.
+With `memory = true` the platform keeps what the character saw, did, and chose to remember, and how it feels about each person, between sessions and servers. `agent:on` also reports `memory` events (`about`, `note`) and `relationship` events (`about`, `affinity`, `label`, `change`, `because`). `maxActions` is 1 to 4, and anything else is an error. Above 1, a turn can play several actions (say, then walk); `result.steps` lists them.
 
 ### WSI.World
 

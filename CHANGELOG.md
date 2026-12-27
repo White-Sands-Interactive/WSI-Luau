@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0
+
+- **`playerId` is required** and checked before connecting. The platform already refused a session without one. `start` returns `nil` and the reason, as before.
+- A failed turn has a `code`: `TURN_FAILED`, `TURN_TIMEOUT`, `SESSION_ENDED`, `CONNECTION_LOST`, `CANCELLED`, `STOPPED` or `BUSY`. `attemptDetails` lists each failed action.
+- `agent:cancelTurn(reason?)` stops waiting for a turn. `client:interrupt()` closes the connection at once and for good.
+- A session the platform ends now fails its running turn and every later one at once, and emits `sessionEnded`. Before, its turns waited for the full timeout. `sessionLost` is still sent, right after it.
+- `connectionLost` is also sent when the platform refuses the login during a reconnect. Every session has then ended.
+- A resume that gets no answer is tried again on a new socket. Before, the session was given up.
+- `maxActions` outside 1 to 4 is an error, raised before connecting.
+- Params can be `array` (with `items`), `object` or `any`.
+- Actions older than `doneLimit` fold into one first entry of `done`, `{ summary = { move = 12 }, lastError = "..." }`. They used to be dropped.
+- `client:on` returns an unsubscribe function. `agent:subgoals()` returns a copy.
+- `WSI.World` gives a character a new session when its own ended or its last 3 turns timed out, and emits `restarted`. `world:pause()` closes every session and `world:resume()` opens new ones. When the connection is lost for good, it stops giving turns.
+- `WSI.World`: a thing's name defaults to its id with spaces for underscores, a custom action can replace a standard one, and a long line is never cut inside a character.
+- `WSI.Testing.platform` plays turns offline from a script or your own model. Pass it as `inline` to `WSI.new`.
+
 ## 0.5.0
 
 Doing things together, and fewer ways for a character to get stuck. Everything is in `WSI.World` and `WSI.RobloxBody`; the client and protocol are unchanged.

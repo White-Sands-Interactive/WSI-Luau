@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      LUNE_VERSION: 0.11.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lune
+        run: |
+          curl -fsSL -o lune.zip "https://github.com/lune-org/lune/releases/download/v${LUNE_VERSION}/lune-${LUNE_VERSION}-linux-x86_64.zip"
+          mkdir -p "$HOME/.local/bin"
+          unzip -q lune.zip -d "$HOME/.local/bin"
+          chmod +x "$HOME/.local/bin/lune"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          rm lune.zip
+      - run: lune run tests/Client.spec.luau
+      - run: lune run tests/Sessions.spec.luau
+      - run: lune run tests/World.spec.luau
+      - run: lune run tests/Together.spec.luau

@@ -35,11 +35,20 @@ Character.__index = Character
 
 local DEFAULT_EMOTES = { "wave", "laugh", "cheer", "dance", "point", "shrug" }
 
+-- Turns in a row that may time out before the character gets a new session.
+local RESTART_AFTER_TIMEOUTS = 3
+
+local function trim(text: string): string
+	return (string.gsub(string.gsub(text, "^%s+", ""), "%s+$", ""))
+end
+
+-- Limits are in characters, so a cut never splits one.
 local function clip(text: string, limit: number): string
-	if #text <= limit then
+	if (utf8.len(text) or #text) <= limit then
 		return text
 	end
-	return string.sub(text, 1, limit - 3) .. "..."
+	local cut = utf8.offset(text, limit - 2) or limit - 2
+	return string.sub(text, 1, cut - 1) .. "..."
 end
 
 local function distance(a: any, b: any): number
@@ -147,7 +156,8 @@ function World.new(client: any, options: Options)
 		turnsUsed = 0,
 		turnLog = {},
 		_listeners = {},
-		_running = false,
+		_running = nil,
+		_paused = false,
 		_budget = 0,
 		_budgetAt = os.clock(),
 	}, World)
@@ -162,7 +172,8 @@ end
 --- player do a shared activity at the same time, invite { from, to, thing,
 --- activity, place } when a character invites a player to do something,
 --- follow { character, person, on } when a character starts or stops
---- walking with someone.
+--- walking with someone, restarted { character } when a character's session
+--- ended and a new one was started.
 function World:on(listener: (any) -> ()): () -> ()
 	table.insert(self._listeners, listener)
 	return function()
@@ -189,7 +200,7 @@ function World:addThing(id: string, thing: { name: string?, place: string?, posi
 	assert(not self.things[id], "thing already exists: " .. id)
 	self.things[id] = {
 		id = id,
-		name = thing.name or id,
+		name = thing.name or (string.gsub(id, "_", " ")),
 		place = thing.place,
 		position = thing.position,
 		activities = thing.activities or {},
@@ -234,7 +245,7 @@ function World:personActivity(name: string, thingId: string?, activityName: stri
 		local thing = self.things[previous.thing]
 		if thing and thing._together then
 			for key in table.clone(thing._together) do
-				if string.find(key, "\0" .. name, 1, true) then
+				if string.sub(key, -#name - 1) == "\0" .. name then
 					thing._together[key] = nil
 				end
 			end
@@ -316,7 +327,7 @@ function World:_resolve(name: string?): string?
 	if type(name) ~= "string" or name == "" then
 		return nil
 	end
-	local lower = string.lower(name)
+	local lower = string.lower(trim(name))
 	for known in self.characters do
 		if string.lower(known) == lower then
 			return known
@@ -418,6 +429,9 @@ function World:addCharacter(def: {
 		_using = nil,
 		_doing = nil,
 		_failures = 0,
+		_timeouts = 0,
+		-- True when the session is gone. The next turn opens a new one first.
+		_needsSession = false,
 		turns = 0,
 		tokens = 0,
 	}, Character)
@@ -431,7 +445,7 @@ function World:addCharacter(def: {
 	if def.instructions and def.instructions ~= "" then
 		instructions ..= "\n\n" .. def.instructions
 	end
-	local agent, err = self.client:start({
+	character._start = {
 		name = def.name,
 		playerId = def.id,
 		goal = def.goal,
@@ -444,11 +458,21 @@ function World:addCharacter(def: {
 			return character:_view()
 		end,
 		actions = character:_actions(def.actions),
-	})
-	if not agent then
+	}
+	local opened, err = self:_openSession(character)
+	if not opened then
 		self.characters[def.name] = nil
 		table.remove(self.characterOrder, table.find(self.characterOrder, def.name))
 		return nil, err
+	end
+	return character
+end
+
+-- Start a platform session for a character and listen to it.
+function World:_openSession(character: any): (boolean, string?)
+	local agent, err = self.client:start(character._start)
+	if not agent then
+		return false, err
 	end
 	character.agent = agent
 	agent:on(function(event)
@@ -466,11 +490,9 @@ function World:addCharacter(def: {
 			self:_emit({ type = "memory", character = character.name, about = event.args.about, note = event.args.note })
 		elseif event.type == "action" then
 			self:_emit({ type = "action", character = character.name, action = event.action, args = event.args })
-		elseif event.type == "sessionLost" then
-			warn("[WSI.World] " .. character.name .. " lost its session: " .. tostring(event.error))
 		end
 	end)
-	return character
+	return true, nil
 end
 
 function Character:position(): any
@@ -802,7 +824,7 @@ function Character:_actions(custom: { any }?)
 				{ name = "to", type = "string", description = "Name of the person you are talking to. Empty to talk to everyone near you." },
 			},
 			run = function(text, to)
-				text = clip(tostring(text or ""), 240)
+				text = clip(trim(tostring(text or "")), 240)
 				if text == "" then
 					error("say needs some text", 0)
 				end
@@ -951,8 +973,11 @@ function Character:_actions(custom: { any }?)
 							if self_.body.walkToward and gap < 40 then
 								self_.body:walkToward(target)
 								task.wait(0.4)
-							else
-								self_.body:moveTo(target)
+							elseif self_.body:moveTo(target) == false then
+								task.wait(0.4)
+							end
+							if self_._task ~= token then
+								return
 							end
 						else
 							task.wait(0.4)
@@ -1086,6 +1111,13 @@ function Character:_actions(custom: { any }?)
 	}
 	for _, action in custom or {} do
 		local run = action.run
+		-- One with the name of a standard action replaces it.
+		for index, standard in actions do
+			if standard.name == action.name then
+				table.remove(actions, index)
+				break
+			end
+		end
 		table.insert(actions, {
 			name = action.name,
 			description = action.description,
@@ -1171,7 +1203,7 @@ end
 --- A human player said something. to is optional: without it the closest
 --- resident in talking range takes it as said to them.
 function World:say(speaker: string, text: string, to: string?)
-	text = clip(text, 300)
+	text = clip(trim(text), 300)
 	if text == "" or not self.people[speaker] then
 		return 0
 	end
@@ -1230,38 +1262,94 @@ function World:_idleDelay(character: any): number
 	return delay
 end
 
+-- Most failures are a vendor hiccup, so retry soon, and wait longer when they repeat.
+function World:_backOff(character: any, message: string)
+	character._failures += 1
+	local wait = math.min(self.retrySeconds * 3 ^ (character._failures - 1), math.max(self.idleSeconds, self.retrySeconds))
+	warn(string.format("[WSI.World] %s %s (%d in a row), retrying in %.1fs", character.name, message, character._failures, wait))
+	character:_wakeIn(wait)
+end
+
+-- Open a new session for a character. When that fails, its next turn tries again.
+function World:_reopen(character: any): boolean
+	if self._paused then
+		return false
+	end
+	character.agent:stop()
+	local opened, err = self:_openSession(character)
+	if not opened then
+		self:_backOff(character, "new session failed: " .. tostring(err))
+		return false
+	end
+	-- pause() came while the session was opening.
+	if self._paused then
+		character.agent:stop()
+		return false
+	end
+	character._needsSession = false
+	character._failures = 0
+	character._timeouts = 0
+	return true
+end
+
 function World:_runTurn(character: any)
 	character._wake = nil
 	character._thinking = true
-	self:_emit({ type = "thinking", character = character.name, on = true })
-	local started = character.agent:requestTurn(function(result)
-		character._thinking = false
-		character.turns += 1
-		self.turnsUsed += 1
-		if result.usage then
-			character.tokens += (result.usage.promptTokens or 0) + (result.usage.completionTokens or 0)
+	task.spawn(function()
+		if character._needsSession then
+			if not self:_reopen(character) then
+				character._thinking = false
+				return
+			end
+			self:_emit({ type = "restarted", character = character.name })
 		end
-		self:_emit({ type = "thinking", character = character.name, on = false })
-		self:_emit({ type = "turn", character = character.name, result = result })
-		if not result.ok then
-			-- Retry soon: most failures are a vendor hiccup. Back off when they repeat.
-			character._failures += 1
-			local wait = math.min(self.retrySeconds * 3 ^ (character._failures - 1), math.max(self.idleSeconds, self.retrySeconds))
-			warn(string.format("[WSI.World] %s turn failed (%d in a row), retrying in %.1fs: %s", character.name, character._failures, wait, tostring(result.error)))
-			character:_wakeIn(wait)
-			return
-		end
-		character._failures = 0
-		if #character._inbox > 0 then
-			character:_wakeIn(1)
-		else
-			character:_wakeIn(self:_idleDelay(character))
+		self:_emit({ type = "thinking", character = character.name, on = true })
+		local started = character.agent:requestTurn(function(result)
+			character._thinking = false
+			self:_finishTurn(character, result)
+		end)
+		if not started then
+			character._thinking = false
+			self:_emit({ type = "thinking", character = character.name, on = false })
+			character:_wakeIn(2)
 		end
 	end)
-	if not started then
-		character._thinking = false
-		character:_wakeIn(2)
+end
+
+function World:_finishTurn(character: any, result: any)
+	character.turns += 1
+	self.turnsUsed += 1
+	if result.usage then
+		character.tokens += (result.usage.promptTokens or 0) + (result.usage.completionTokens or 0)
 	end
+	self:_emit({ type = "thinking", character = character.name, on = false })
+	if result.ok then
+		self:_emit({ type = "turn", character = character.name, result = result })
+		character._failures = 0
+		character._timeouts = 0
+		character:_wakeIn(if #character._inbox > 0 then 1 else self:_idleDelay(character))
+		return
+	end
+	-- pause() closed the session under this turn.
+	if self._paused then
+		return
+	end
+	self:_emit({ type = "turn", character = character.name, result = result })
+	if result.code == "CONNECTION_LOST" then
+		warn("[WSI.World] stopped giving turns: " .. tostring(result.error))
+		self:stop()
+		return
+	end
+	character._timeouts = if result.code == "TURN_TIMEOUT" then character._timeouts + 1 else 0
+	-- A session the platform ended, or one that keeps timing out (an older
+	-- platform does not say when a session ends), is replaced.
+	if result.code == "SESSION_ENDED" or character._timeouts >= RESTART_AFTER_TIMEOUTS then
+		warn(string.format("[WSI.World] %s: starting a new session: %s", character.name, tostring(result.error)))
+		character._needsSession = true
+		character:_wakeIn(1)
+		return
+	end
+	self:_backOff(character, "turn failed: " .. tostring(result.error))
 end
 
 function World:_tick(dt: number)
@@ -1306,7 +1394,7 @@ function World:_tick(dt: number)
 		-- A character that is walking or busy does not get idle turns, only
 		-- turns for things that happened.
 		local due = character._wake and now >= character._wake
-		if due and not character.agent:isBusy() then
+		if due and not character._thinking and (character._needsSession or not character.agent:isBusy()) then
 			if character.status and #character._inbox == 0 then
 				character._wake = now + 5
 			elseif self:_spend() then
@@ -1321,13 +1409,18 @@ function World:start()
 	if self._running then
 		return
 	end
-	self._running = true
+	-- Each start has its own token, so an earlier loop that is still waiting ends.
+	local run = {}
+	self._running = run
 	self._budget = math.min(self.turnsPerMinute, 6)
 	self._budgetAt = os.clock()
 	task.spawn(function()
 		local last = os.clock()
-		while self._running do
+		while self._running == run do
 			task.wait(0.5)
+			if self._running ~= run then
+				return
+			end
 			local now = os.clock()
 			local ok, err = pcall(self._tick, self, now - last)
 			if not ok then
@@ -1338,9 +1431,61 @@ function World:start()
 	end)
 end
 
---- Stop giving turns. Sessions stay open until the client closes.
+--- Stop giving turns. Sessions stay open until pause() or the client closes.
 function World:stop()
-	self._running = false
+	self._running = nil
+end
+
+-- Run a function for every character at the same time, and yield until all are done.
+function World:_forEach(run: (any) -> ())
+	local waiting = 0
+	for _, name in self.characterOrder do
+		waiting += 1
+		task.spawn(function()
+			local ok, err = pcall(run, self.characters[name])
+			if not ok then
+				warn("[WSI.World] " .. name .. ": " .. tostring(err))
+			end
+			waiting -= 1
+		end)
+	end
+	while waiting > 0 do
+		task.wait()
+	end
+end
+
+--- Stop giving turns and close every character's session. The characters stay
+--- in the world. resume() opens new sessions. Yields.
+function World:pause()
+	self:stop()
+	if self._paused then
+		return
+	end
+	self._paused = true
+	self:_forEach(function(character)
+		character._needsSession = true
+		if character.agent then
+			character.agent:stop()
+		end
+	end)
+end
+
+--- Start giving turns again. After pause(), each character first gets a new session. Yields.
+function World:resume()
+	if self._paused then
+		self._paused = false
+		self:_forEach(function(character)
+			if character._needsSession and character.agent and not character._thinking then
+				character._thinking = true
+				pcall(self._reopen, self, character)
+				character._thinking = false
+			end
+		end)
+		if self._paused then
+			return
+		end
+	end
+	self:start()
 end
 
 return World

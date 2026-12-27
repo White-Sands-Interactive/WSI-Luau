@@ -19,7 +19,7 @@ local Testing = require(script.Testing)
 local WSI = {}
 WSI.Json = Json
 WSI.Testing = Testing
-WSI.SDK_VERSION = "0.5.0"
+WSI.SDK_VERSION = "0.6.0"
 WSI.PROTOCOL_VERSION = 1
 WSI.DEFAULT_URL = "wss://api.whitesandsint.com"
 

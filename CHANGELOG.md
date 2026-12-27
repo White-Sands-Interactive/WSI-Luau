@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - **`playerId` is required** and checked before connecting. The platform already refused a session without one. `start` returns `nil` and the reason, as before.
 - A failed turn has a `code`: `TURN_FAILED`, `TURN_TIMEOUT`, `SESSION_ENDED`, `CONNECTION_LOST`, `CANCELLED`, `STOPPED` or `BUSY`. `attemptDetails` lists each failed action.

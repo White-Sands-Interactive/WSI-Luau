@@ -280,6 +280,31 @@ test("on returns an unsubscribe function", function()
 	client:close()
 end)
 
+test("memory and relationship events say who they are about", function()
+	local client, platform = online()
+	local agent = assert(client:start((counter({ memory = true }))))
+	local heard = {}
+	agent:on(function(event)
+		heard[event.type] = event
+	end)
+	local function send(kind: string, action: string, args: { [string]: any })
+		platform:send({ type = "session_event", sessionId = agent.sessionId, event = kind, action = action, args = args })
+	end
+	send("memory", "remember", { about = "Alex", note = "Says hello" })
+	equal(heard.memory.about, "Alex", "memory about")
+	equal(heard.memory.note, "Says hello", "memory note")
+	equal(heard.memory.args.about, "Alex", "memory args")
+	send("relationship", "feel", { about = "Alex", affinity = 10, label = "acquaintance", change = 10, because = "Kind" })
+	local felt = heard.relationship
+	equal(
+		{ felt.about, felt.affinity, felt.label, felt.change, felt.because },
+		{ "Alex", 10, "acquaintance", 10, "Kind" },
+		"relationship"
+	)
+	equal(agent:relationships().alex.affinity, 10, "relationships")
+	client:close()
+end)
+
 test("the handle keeps a copy of the active subgoals", function()
 	local client, platform = online()
 	local agent = assert(client:start((counter())))

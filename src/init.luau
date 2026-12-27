@@ -19,7 +19,7 @@ local Testing = require(script.Testing)
 local WSI = {}
 WSI.Json = Json
 WSI.Testing = Testing
-WSI.SDK_VERSION = "0.6.0"
+WSI.SDK_VERSION = "0.6.1"
 WSI.PROTOCOL_VERSION = 1
 WSI.DEFAULT_URL = "wss://api.whitesandsint.com"
 
@@ -33,6 +33,11 @@ local DEFAULT_TURN_TIMEOUT = 60
 local DEFAULT_DONE_LIMIT = 20
 local MAX_ACTIONS = 4
 local MAX_SUBGOAL_NOTES = 5
+-- The args these events also carry directly, as in the other SDKs.
+local EVENT_FIELDS: { [string]: { string } } = {
+	memory = { "about", "note" },
+	relationship = { "about", "affinity", "label", "change", "because" },
+}
 
 local SEE_DESCRIPTION = "Read the current game view for this player. Prefer wait, which returns this after the game grants a turn."
 local WAIT_DESCRIPTION = "Block until the game calls turn() for this session, then return the current see() view."
@@ -1125,13 +1130,20 @@ function Client._handle(self: Client, envelope: { [string]: any })
 					note = envelope.args.because,
 				})
 			end
-			agent:_emit({
+			local event: { [string]: any } = {
 				type = envelope.event,
 				sessionId = envelope.sessionId,
 				action = envelope.action,
 				args = envelope.args,
 				error = envelope.error,
-			})
+			}
+			local fields = EVENT_FIELDS[envelope.event]
+			if fields and type(envelope.args) == "table" then
+				for _, field in fields do
+					event[field] = envelope.args[field]
+				end
+			end
+			agent:_emit(event)
 		end
 	elseif kind == "pong" then
 		if self._pendingPong == envelope.id then
